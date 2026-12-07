@@ -1,6 +1,6 @@
 # Power & Gas Commitments of Traders
 
-Turns the CFTC's weekly electricity and natural gas Commitments of Traders reports (disaggregated, short format, futures only) into one interactive, mobile-friendly page: an electricity overview, a tab per power region, a natural gas tab (Henry Hub headline + trends, then Henry Hub / Basis / Index / NGL groups), and a searchable table of every contract.
+Turns the CFTC's weekly electricity and natural gas Commitments of Traders reports (disaggregated, short format, futures only) into one interactive, mobile-friendly page: an electricity overview, a tab per power region, a natural gas tab (Henry Hub headline + trends, then Henry Hub / Basis / Index / NGL groups), and a searchable table of every contract. A Storage tab adds the EIA Weekly Natural Gas Storage Report (Thursdays 10:30 ET) against its 5-year range; `storage.py` fetches it.
 
 **Live page:** https://optaimumsolutions.github.io/cot-electricity/
 

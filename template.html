@@ -91,6 +91,10 @@ svg .num { font-variant-numeric: tabular-nums; }
 .ax { stroke: var(--axis); stroke-width: 1; }
 .f-pm { fill: var(--c-pm); } .f-swap { fill: var(--c-swap); } .f-mm { fill: var(--c-mm); } .f-other { fill: var(--c-other); } .f-nr { fill: var(--c-nr); }
 .s-pm { stroke: var(--c-pm); } .s-swap { stroke: var(--c-swap); } .s-mm { stroke: var(--c-mm); } .s-other { stroke: var(--c-other); }
+.band { fill: var(--axis); opacity: .55; }
+.band-sw { background: var(--axis); opacity: .8; }
+.s-avg { stroke: var(--ink-2); stroke-dasharray: 5 4; }
+.s-tick { stroke: var(--ink); }
 .hit { fill: transparent; cursor: default; }
 .hit:hover { fill: var(--wash); }
 .tblwrap { overflow-x: auto; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); }
@@ -478,11 +482,14 @@ if (E) SECTIONS.push({ id: "electricity", label: "Electricity", n: E.contracts.l
   tabs: [{ id: "overview", label: "Overview" }, ...REGIONS.map(r => ({ id: slug(r), label: r, region: r, n: E.contracts.filter(c => c.region === r).length }))] });
 if (G) SECTIONS.push({ id: "natgas", label: "Natural gas", n: G.contracts.length,
   tabs: [{ id: "overview", label: "Overview" }, ...GROUPS.map(g => ({ id: slug(g), label: g, region: g, n: G.contracts.filter(c => c.region === g).length }))] });
+const S = D.storage;
+if (S) SECTIONS.push({ id: "storage", label: "Storage",
+  tabs: [{ id: "overview", label: "Overview" }, { id: "change", label: "Weekly change" }, { id: "regions", label: "Regions" }] });
 SECTIONS.push({ id: "all", label: "All contracts", n: ALL.length, tabs: [{ id: "table", label: "All contracts" }] });
 const TABS = [];
 const mnav = document.getElementById("mtabs"), subnavs = document.getElementById("subnavs"), panels = document.getElementById("panels");
 for (const s of SECTIONS) {
-  const mb = el("button", { role: "tab", "aria-selected": "false", id: "m-" + s.id, type: "button" }, esc(s.label) + `<span class="n">${s.n}</span>`);
+  const mb = el("button", { role: "tab", "aria-selected": "false", id: "m-" + s.id, type: "button" }, esc(s.label) + (s.n != null ? `<span class="n">${s.n}</span>` : ""));
   mb.onclick = () => select(s.id + "/" + (s.cur || s.tabs[0].id), true);
   mnav.appendChild(mb);
   s.nav = el("nav", { class: "tabs", role: "tablist", "aria-label": s.label + " sections", hidden: "" });
@@ -659,6 +666,164 @@ for (const t of TABS.filter(t => t.section === "natgas" && t.region)) {
   };
 }
 
+// ---------- EIA storage ----------
+const STORAGE_REGIONS = [["total", "Lower 48"], ["east", "East"], ["midwest", "Midwest"], ["mountain", "Mountain"], ["pacific", "Pacific"],
+  ["south_central", "South Central"], ["salt", "Salt (S. Central)"], ["nonsalt", "Nonsalt (S. Central)"]];
+const regionName = k => STORAGE_REGIONS.find(r => r[0] === k)[1];
+const bcf = n => n == null ? "—" : fmt(n) + " Bcf";
+const sgnBcf = n => n == null ? "—" : sgn(n) + " Bcf";
+const monthOf = iso => new Date(iso + "T12:00:00").toLocaleDateString("en-US", { month: "short" });
+function monthLabels(series, sx, y) { // one label per month start, skipped when crowded
+  let s = "", last = -Infinity;
+  series.forEach((p, i) => {
+    if ((i && monthOf(p.w) === monthOf(series[i - 1].w)) || sx(i) - last < 34) return;
+    last = sx(i);
+    s += `<text class="mut" x="${sx(i)}" y="${y}" text-anchor="middle">${monthOf(p.w)}</text>`;
+  });
+  return s;
+}
+const lineSw = cls => `<svg width="18" height="10" style="display:inline"><line x1="1" x2="17" y1="5" y2="5" class="${cls}" stroke-width="2"/></svg>`;
+const SEASONAL_LEGEND = `<div class="legend"><span>${swatch("pm")}Working gas</span><span>${swatch("swap")}Year ago</span><span>${lineSw("s-avg")}5-yr average</span><span><span class="sw band-sw"></span>5-yr range</span></div>`;
+// Headline numbers use EIA's own 5-yr and year-ago figures when the release file carried them.
+function storageNow(k) {
+  const L = S.latest, p = S.series[S.series.length - 1], o = (L.official || {})[k] || {};
+  const v = L.stocks[k], five = o.five_yr ?? p.avg5[k], ya = o.year_ago ?? (p.ya[k] != null ? Math.round(p.ya[k]) : null);
+  return { v, chg: L.change[k], cavg5: p.cavg5[k], five, ya,
+    d5: five != null ? v - five : null, p5: o.pct_5yr ?? (five ? (v / five - 1) * 100 : null),
+    dy: ya != null ? v - ya : null, py: o.pct_yr ?? (ya ? (v / ya - 1) * 100 : null) };
+}
+function storageTip(p, k) {
+  const v = p.s[k], a = p.avg5[k], y = p.ya[k];
+  return `<div class="t">${esc(regionName(k))} · week ending ${longDate(p.w)}</div>` + row("Working gas", `<b>${bcf(v)}</b>`, "pm") + row("Net change", sgnBcf(p.c[k])) +
+    "<hr>" + row("Year ago", bcf(y), "swap") + row("vs year ago", y == null ? "—" : `<span class="${dcls(v - y)}">${sgnBcf(v - y)}</span>`) +
+    row("5-yr average", bcf(a)) + row("vs 5-yr average", a == null ? "—" : `<span class="${dcls(v - a)}">${sgnBcf(v - a)}</span>`) +
+    (p.min5[k] != null ? row("5-yr range", `${fmt(p.min5[k])}–${fmt(p.max5[k])} Bcf`) : "");
+}
+
+// Stocks over the last 53 weeks against the 5-yr range, 5-yr average and year-ago line.
+function seasonalChart(w, series, k, h = 240) {
+  const narrow = w < 520, l = 48, r = narrow ? 12 : 84, t = 12, b = 26, n = series.length;
+  const vals = series.flatMap(p => [p.s[k], p.ya[k], p.min5[k], p.max5[k]]).filter(v => v != null);
+  const ticks = niceTicks(Math.min(...vals), Math.max(...vals), 4);
+  const y0 = ticks[0], y1 = ticks[ticks.length - 1];
+  const sx = i => l + (n === 1 ? 0.5 : i / (n - 1)) * (w - l - r), sy = v => t + (1 - (v - y0) / (y1 - y0 || 1)) * (h - t - b);
+  let s = "";
+  for (const tk of ticks) s += `<line class="gl" x1="${l}" x2="${w - r}" y1="${sy(tk)}" y2="${sy(tk)}"/><text class="mut num" x="${l - 8}" y="${sy(tk) + 4}" text-anchor="end">${compact(tk)}</text>`;
+  s += monthLabels(series, sx, h - 6);
+  const band = series.map((p, i) => i).filter(i => series[i].min5[k] != null);
+  if (band.length > 1) s += `<path class="band" d="${band.map((i, j) => (j ? "L" : "M") + sx(i) + "," + sy(series[i].max5[k])).join("")}${[...band].reverse().map(i => "L" + sx(i) + "," + sy(series[i].min5[k])).join("")}Z"/>`;
+  const path = f => { let d = "", pen = false; series.forEach((p, i) => { const v = f(p); if (v == null) { pen = false; return; } d += (pen ? "L" : "M") + sx(i) + "," + sy(v); pen = true; }); return d; };
+  s += `<path d="${path(p => p.avg5[k])}" fill="none" class="s-avg" stroke-width="2"/>`;
+  s += `<path d="${path(p => p.ya[k])}" fill="none" class="s-swap" stroke-width="2" stroke-linejoin="round"/>`;
+  s += `<path d="${path(p => p.s[k])}" fill="none" class="s-pm" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>`;
+  const last = series[n - 1];
+  s += `<circle cx="${sx(n - 1)}" cy="${sy(last.s[k])}" r="4.5" class="f-pm" stroke="var(--surface)" stroke-width="2"/>`;
+  if (!narrow) { // direct labels at the right edge, nudged apart so they never overlap
+    const labs = [["Working gas", last.s[k]], ["Year ago", last.ya[k]], ["5-yr avg", last.avg5[k]]].filter(x => x[1] != null)
+      .map(([txt, v]) => ({ txt, y: sy(v) + 4 })).sort((a, b) => a.y - b.y);
+    labs.forEach((x, i) => { if (i && x.y - labs[i - 1].y < 13) x.y = labs[i - 1].y + 13; });
+    for (const x of labs) s += `<text class="ink" x="${w - r + 8}" y="${x.y}">${x.txt}</text>`;
+  }
+  const id = LINES.push({ pts: series.map(p => ({ x: p.w, v: p.s[k] })), sx, sy, l, r, w, opt: { k: "pm", tip: i => storageTip(series[i], k) } }) - 1;
+  s += `<g class="xh" style="display:none"><line class="ax" y1="${t}" y2="${h - b}"/><circle r="5" class="f-pm" stroke="var(--surface)" stroke-width="2"/></g>`;
+  s += `<rect class="line-hit" data-line="${id}" x="${l}" y="0" width="${w - l - r}" height="${h - b}" fill="transparent"/>`;
+  return `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" role="img" aria-label="${esc(regionName(k))} working gas vs 5-year range">${s}</svg>`;
+}
+
+// Vertical bar from baseline y0 (square) to data end y1 (4px rounded).
+function vbar(x, bw, y0, y1, cls, r = 4) {
+  const h = Math.abs(y1 - y0);
+  if (h < 0.5) return "";
+  r = Math.min(r, h, bw / 2);
+  const d = y1 <= y0
+    ? `M${x},${y0}V${y1 + r}Q${x},${y1} ${x + r},${y1}H${x + bw - r}Q${x + bw},${y1} ${x + bw},${y1 + r}V${y0}Z`
+    : `M${x},${y0}V${y1 - r}Q${x},${y1} ${x + r},${y1}H${x + bw - r}Q${x + bw},${y1} ${x + bw},${y1 - r}V${y0}Z`;
+  return `<path class="${cls}" d="${d}"/>`;
+}
+// Weekly injections (+) / withdrawals (−) with the 5-yr average change for the same week as a tick.
+function changeBars(w, series, k, h = 260) {
+  const l = 48, r = 12, t = 12, b = 26, n = series.length;
+  const vals = series.flatMap(p => [p.c[k], p.cavg5[k]]).filter(v => v != null);
+  const ticks = niceTicks(Math.min(0, ...vals), Math.max(0, ...vals), 4);
+  const y0 = ticks[0], y1 = ticks[ticks.length - 1];
+  const step = (w - l - r) / n, bw = Math.max(1, step - 2);
+  const sx = i => l + i * step + 1, sy = v => t + (1 - (v - y0) / (y1 - y0 || 1)) * (h - t - b);
+  let s = "";
+  for (const tk of ticks) s += `<line class="${tk === 0 ? "ax" : "gl"}" x1="${l}" x2="${w - r}" y1="${sy(tk)}" y2="${sy(tk)}"/><text class="mut num" x="${l - 8}" y="${sy(tk) + 4}" text-anchor="end">${compact(tk)}</text>`;
+  s += monthLabels(series, i => sx(i) + bw / 2, h - 6);
+  series.forEach((p, i) => {
+    if (p.c[k] != null) s += vbar(sx(i), bw, sy(0), sy(p.c[k]), "f-pm");
+    if (p.cavg5[k] != null) s += `<line class="s-tick" stroke-width="2" x1="${sx(i) - 1}" x2="${sx(i) + bw + 1}" y1="${sy(p.cavg5[k])}" y2="${sy(p.cavg5[k])}"/>`;
+  });
+  series.forEach((p, i) => { // hit targets last so they sit above the bars
+    const v = p.c[k], a = p.cavg5[k];
+    const tt = `<div class="t">${esc(regionName(k))} · week ending ${longDate(p.w)}</div>` + row("Net change", `<b>${sgnBcf(v)}</b>`, "pm") +
+      row("5-yr average change", sgnBcf(a)) + row("vs 5-yr average", v != null && a != null ? `<span class="${dcls(v - a)}">${sgnBcf(v - a)}</span>` : "—") + "<hr>" + row("Working gas", bcf(p.s[k]));
+    s += `<rect class="hit" x="${sx(i) - 1}" y="${t}" width="${step}" height="${h - t - b}" data-tip="${tip(tt)}"/>`;
+  });
+  return `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" role="img" aria-label="${esc(regionName(k))} weekly net change">${s}</svg>`;
+}
+
+function storageHeader(p) {
+  const L = S.latest;
+  p.appendChild(el("p", { class: "hint", style: "margin:0 0 8px" }, `EIA Weekly Natural Gas Storage Report · working gas in underground storage, week ending <b style="color:var(--ink)">${longDate(L.week)}</b>` +
+    (L.released ? ` · released ${longDate(L.released)}` : "") + ` · ${S.weeks.toLocaleString("en-US")} weeks stored since ${longDate(S.firstWeek)}`));
+}
+if (S) tab("storage/overview").build = p => {
+  storageHeader(p);
+  const t = storageNow("total");
+  p.appendChild(el("div", { class: "tiles" }, [
+    tile("Working gas, Lower 48", bcf(t.v), "week ending " + shortDate(S.latest.week)),
+    tile("Net change", sgnBcf(t.chg), (t.chg < 0 ? "withdrawal" : "injection") + (t.cavg5 != null ? ` · 5-yr avg ${sgnBcf(t.cavg5)}` : "")),
+    tile("vs 5-yr average", sgnBcf(t.d5), `<span class="${dcls(t.p5)}">${sgnPct(t.p5)}</span> · avg ${bcf(t.five)}`),
+    tile("vs year ago", sgnBcf(t.dy), `<span class="${dcls(t.py)}">${sgnPct(t.py)}</span> · ${bcf(t.ya)}`)
+  ].join("")));
+  const stack = el("div", { class: "stack", style: "margin-top:16px" });
+  p.appendChild(stack);
+  const card = el("div", { class: "card" }, `<h2>Lower 48 working gas vs 5-year range</h2><p class="hint">Last ${S.series.length} weeks. Shaded = 5-yr min–max for the same week. Hover for the weekly numbers.</p>${SEASONAL_LEGEND}`);
+  const box = el("div"); card.appendChild(box); mount(box, w => seasonalChart(w, S.series, "total", 280));
+  stack.appendChild(card);
+  const sp = S.series.filter(x => x.avg5.total != null);
+  const pts = sp.map(x => ({ x: shortDate(x.w), v: x.s.total - x.avg5.total }));
+  stack.appendChild(chartCard("Surplus (+) / deficit (−) vs 5-year average", "Lower 48, Bcf. Rising = storage loosening against normal; falling = tightening.", w => lineChart(w, pts, {
+    k: "pm", tip: i => storageTip(sp[i], "total")
+  }), false));
+};
+if (S) tab("storage/change").build = p => {
+  storageHeader(p);
+  let k = "total";
+  const card = el("div", { class: "card" }, `<h2>Weekly net change</h2><p class="hint">Injections (+) and withdrawals (−), Bcf, last ${S.series.length} weeks. The dark tick is the 5-yr average change for the same week.</p>`);
+  const ctr = el("div", { class: "controls" }, `<label>Region</label>`);
+  const seg = el("div", { class: "seg", role: "group", "aria-label": "Region" });
+  for (const [rk, name] of STORAGE_REGIONS.slice(0, 6)) {
+    const b = el("button", { type: "button", "aria-pressed": rk === k }, esc(name));
+    b.onclick = () => { k = rk; seg.querySelectorAll("button").forEach(x => x.setAttribute("aria-pressed", x === b)); renderVisible(true); };
+    seg.appendChild(b);
+  }
+  ctr.appendChild(seg); card.appendChild(ctr);
+  card.appendChild(el("div", {}, `<div class="legend"><span>${swatch("pm")}Net change</span><span>${lineSw("s-tick")}5-yr average change</span></div>`));
+  const box = el("div"); card.appendChild(box); mount(box, w => changeBars(w, S.series, k));
+  p.appendChild(card);
+};
+if (S) tab("storage/regions").build = p => {
+  storageHeader(p);
+  const wrap = el("div", { class: "tblwrap" });
+  wrap.innerHTML = `<table><thead><tr><th class="l">Region</th><th>Working gas</th><th>Net change</th><th>5-yr avg</th><th>vs 5-yr</th><th>vs 5-yr %</th><th>Year ago</th><th>vs year ago %</th></tr></thead><tbody>${
+    STORAGE_REGIONS.map(([k, name]) => { const x = storageNow(k); return `<tr><td class="l">${esc(name)}</td><td>${fmt(x.v)}</td><td class="${dcls(x.chg)}">${sgn(x.chg)}</td><td>${fmt(x.five)}</td><td class="${dcls(x.d5)}">${sgn(x.d5)}</td><td class="${dcls(x.p5)}">${sgnPct(x.p5)}</td><td>${fmt(x.ya)}</td><td class="${dcls(x.py)}">${sgnPct(x.py)}</td></tr>`; }).join("")
+  }</tbody></table>`;
+  p.appendChild(wrap);
+  p.appendChild(el("p", { class: "hint", style: "margin-top:8px" }, "Bcf. Salt and Nonsalt are the two parts of South Central."));
+  p.appendChild(el("div", { style: "margin:16px 0 8px" }, SEASONAL_LEGEND));
+  const grid = el("div", { class: "grid2" });
+  for (const [k, name] of STORAGE_REGIONS.slice(1)) {
+    const x = storageNow(k);
+    const card = el("div", { class: "card" }, `<h2>${esc(name)}</h2><p class="hint">${bcf(x.v)} · ${sgnBcf(x.chg)} on the week · <span class="${dcls(x.d5)}">${sgnBcf(x.d5)}</span> vs 5-yr</p>`);
+    const box = el("div"); card.appendChild(box); mount(box, w => seasonalChart(w, S.series, k, 200));
+    grid.appendChild(card);
+  }
+  p.appendChild(grid);
+};
+
 // ---------- All contracts ----------
 tab("all/table").build = p => {
   const groups = [...new Set(ALL.map(c => c.region))];
@@ -724,7 +889,8 @@ document.getElementById("foot").innerHTML = `
     <dt>Non-reportable</dt><dd>Positions below the reporting level, worked out here as open interest minus reportable positions.</dd>
   </dl>
   <p>Net = long − short (outright only; spreading positions are equal long and short). "—" means CFTC withheld or didn't report the figure. Open interest is in contracts, and contract size varies by market (see each card's tags), so cross-market totals are a guide, not a like-for-like sum.</p>
-  <p>Sources: ${Object.entries(M).map(([m, p]) => `${MARKET_LABEL[m]} <a href="${esc(p.source)}">${esc(p.source)}</a>`).join(" · ")}<br>CFTC Disaggregated Commitments of Traders, futures only · built ${esc(D.generated)}</p>`;
+  <p>Sources: ${Object.entries(M).map(([m, p]) => `${MARKET_LABEL[m]} <a href="${esc(p.source)}">${esc(p.source)}</a>`).join(" · ")}<br>CFTC Disaggregated Commitments of Traders, futures only · built ${esc(D.generated)}</p>` +
+  (S ? `<p>Storage: EIA Weekly Natural Gas Storage Report <a href="https://ir.eia.gov/ngs/wngsr.html">ir.eia.gov/ngs/wngsr.html</a>, history from <a href="https://ir.eia.gov/ngs/ngshistory.xls">ngshistory.xls</a>. Headline 5-yr and year-ago figures are EIA's; chart history interpolates the same calendar day in prior years, as EIA does, so it can differ from EIA's figures by a few Bcf.</p>` : "");
 
 // ---------- theme toggle (works in an emailed file; no storage needed) ----------
 document.getElementById("themeBtn").onclick = () => {

@@ -5,6 +5,9 @@ on:
     # CFTC releases Fridays 3:30 pm ET (holiday weeks slip a day or two), so checking daily catches every release.
     - cron: "0 21 * * *"
     - cron: "0 12 * * *"
+    # EIA storage releases Thursdays 10:30 ET (14:30 UTC in EDT, 15:30 in EST); the daily runs catch holiday shifts.
+    - cron: "45 14,15 * * 4"
+    - cron: "30 16 * * 4"
   push:
     branches: [main]
   workflow_dispatch:
