@@ -30,6 +30,8 @@ import urllib.request
 import webbrowser
 from pathlib import Path
 
+import storage
+
 ROOT = Path(__file__).resolve().parent
 DATA_DIR = ROOT / "data"
 REPORTS_DIR = ROOT / "reports"
@@ -278,7 +280,7 @@ def market_payload(market, as_of):
     return rep
 
 
-def build(as_of, out=None, archive=None):
+def build(as_of, out=None, archive=None, latest=True):
     markets = {m: market_payload(m, as_of) for m in MARKETS}
     markets = {m: p for m, p in markets.items() if p}
     if not markets:
@@ -286,7 +288,9 @@ def build(as_of, out=None, archive=None):
     lead = next(iter(markets.values()))
     payload = {"asOf": as_of, "changesFrom": lead["changesFrom"], "released": lead["released"],
                "generated": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
-               "archive": archive, "markets": markets}
+               "archive": archive, "markets": markets,
+               # Latest page shows the newest storage report; archive pages only what existed by that week.
+               "storage": storage.payload(None if latest else as_of)}
 
     blob = json.dumps(payload, separators=(",", ":")).replace("</", "<\\/")
     page = TEMPLATE.read_text(encoding="utf-8").replace("/*__DATA__*/null", blob, 1)
@@ -300,7 +304,7 @@ def build_site(site):
     """Hosted version: one page per stored week, index.html = latest, with a week picker."""
     weeks = sorted({f.stem for m in MARKETS for f in (DATA_DIR / m).glob("*.json")})
     for d in weeks:
-        build(d, site / f"{d}.html", weeks)
+        build(d, site / f"{d}.html", weeks, latest=False)
     build(weeks[-1], site / "index.html", weeks)
     (site / ".nojekyll").write_text("", encoding="utf-8")
     print(f"site -> {site} ({len(weeks)} weeks, latest {weeks[-1]})")
@@ -313,6 +317,11 @@ def main():
     ap.add_argument("--open", action="store_true", help="open the report when done")
     ap.add_argument("--site", metavar="DIR", help="build the hosted multi-week site into DIR instead")
     a = ap.parse_args()
+
+    try:  # a storage failure must not block the COT build
+        storage.update()
+    except Exception as e:
+        print(f"  storage: fetch failed ({e}); keeping stored weeks")
 
     srcs = a.src or [LATEST_URL.format(slug=m["slug"]) for m in MARKETS.values()]
     as_of = None
